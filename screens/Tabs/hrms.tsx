@@ -1,6 +1,7 @@
 import { colors } from "@/components/theme/colors";
 import { RootState } from "@/redux/store";
-import axios from "@/lib/axios";
+import axios, { cacheAuthToken } from "@/lib/axios";
+import { useAuth } from "@/hooks/useAuth";
 import { useRouter } from "expo-router";
 import {
   AlertCircle,
@@ -27,7 +28,9 @@ import {
   ActivityIndicator,
   Alert,
   Dimensions,
+  Modal,
   Platform,
+  Pressable,
   RefreshControl,
   ScrollView,
   StatusBar as RNStatusBar,
@@ -36,6 +39,13 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import Reanimated, {
+  Easing as ReanimatedEasing,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSelector } from "react-redux";
 import {
@@ -145,20 +155,24 @@ function normalizeRole(raw: any): string {
 export default function HrmsTabScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { logout } = useAuth();
 
   const user = useSelector((state: RootState) => state.auth.user);
   const userRole = normalizeRole(user?.user_type);
   const isSuperAdmin = userRole === "super-admin" || (user as any)?.is_super_admin;
 
-  // 60FPS Native BottomSheetModal reference
-  const bottomSheetModalRef = useRef<BottomSheetModal>(null);
-  // Exact snapPoints based on screen height
-  const snapPoints = useMemo(() => {
-    // 55% of screen height in px as first snap, 75% as max snap
-    const minHeight = Math.round(Dimensions.get("window").height * 0.55);
-    const maxHeight = Math.round(Dimensions.get("window").height * 0.75);
-    return [minHeight, maxHeight];
-  }, []);
+  const [menuVisible, setMenuVisible] = useState(false);
+  const drawerWidth = useMemo(() => Math.min(Dimensions.get("window").width * 0.74, 290), []);
+  const drawerTranslateX = useSharedValue(-Math.min(Dimensions.get("window").width * 0.74, 290));
+  const backdropOpacity = useSharedValue(0);
+
+  const drawerAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: drawerTranslateX.value }],
+  }));
+
+  const backdropAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: backdropOpacity.value,
+  }));
 
   // Workspace & stats state
   const [workspace, setWorkspace] = useState<any>(null);
@@ -239,14 +253,38 @@ export default function HrmsTabScreen() {
     fetchData();
   }, [fetchData]);
 
-  // Instant opening via Native UI Thread
+  // 60FPS UI-Thread Left Drawer open/close
   const openMenu = useCallback(() => {
-    bottomSheetModalRef.current?.present();
-  }, []);
+    drawerTranslateX.value = -drawerWidth;
+    backdropOpacity.value = 0;
+    setMenuVisible(true);
+    requestAnimationFrame(() => {
+      drawerTranslateX.value = withTiming(0, {
+        duration: 220,
+        easing: ReanimatedEasing.out(ReanimatedEasing.cubic),
+      });
+      backdropOpacity.value = withTiming(1, {
+        duration: 200,
+        easing: ReanimatedEasing.out(ReanimatedEasing.quad),
+      });
+    });
+  }, [drawerTranslateX, backdropOpacity, drawerWidth]);
 
   const closeMenu = useCallback(() => {
-    bottomSheetModalRef.current?.dismiss();
-  }, []);
+    backdropOpacity.value = withTiming(0, { duration: 160 });
+    drawerTranslateX.value = withTiming(
+      -drawerWidth,
+      {
+        duration: 180,
+        easing: ReanimatedEasing.in(ReanimatedEasing.cubic),
+      },
+      (finished) => {
+        if (finished) {
+          runOnJS(setMenuVisible)(false);
+        }
+      }
+    );
+  }, [drawerTranslateX, backdropOpacity, drawerWidth]);
 
   const navigateToSection = (key: string) => {
     closeMenu();
@@ -383,35 +421,64 @@ export default function HrmsTabScreen() {
 
   return (
     <View style={styles.root}>
-      {/* ── 1. Hero Header Banner (MENU BUTTON ON TOP-LEFT) ── */}
-      <View style={[styles.heroBanner, { paddingTop: safeTop + 10 }]}>
+      {/* ── 1. Hero Header Banner ── */}
+      <View style={[styles.heroBanner, !isSuperAdmin && styles.heroBannerEmployee, { paddingTop: safeTop + 10 }]}>
         <View style={styles.heroTopRow}>
-          {/* Top-Left Menu Button */}
-          <TouchableOpacity
-            style={styles.menuHeaderBtn}
-            onPress={openMenu}
-            activeOpacity={0.7}
-            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-          >
-            <Menu size={22} color="#FFFFFF" strokeWidth={2.2} />
-          </TouchableOpacity>
+          <View style={styles.heroLeftGroup}>
+            <TouchableOpacity
+              style={styles.menuHeaderBtn}
+              onPress={openMenu}
+              activeOpacity={0.7}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+            >
+              <Menu size={22} color="#FFFFFF" strokeWidth={2.2} />
+            </TouchableOpacity>
 
-          {/* Centered Title */}
-          <View style={styles.headerCenterBlock}>
-            <Text style={styles.headerTitle}>HRMS</Text>
-            <Text style={styles.headerSub}>
-              {isSuperAdmin ? "Super Admin Command Center" : "Attendance & Staff Portal"}
-            </Text>
+            <View style={styles.headerTitleBlock}>
+              <Text style={styles.headerSub}>
+                {isSuperAdmin ? "Super Admin Command Center" : "Attendance & Staff Portal"}
+              </Text>
+              <Text style={styles.headerTitle}>HRMS</Text>
+            </View>
           </View>
 
-          {/* Spacer for symmetry */}
-          <View style={{ width: 44 }} />
+          <View style={[styles.heroRolePill, isSuperAdmin && styles.heroRolePillAdmin]}>
+            <Text style={[styles.heroRolePillText, isSuperAdmin && styles.heroRolePillTextAdmin]}>
+              {isSuperAdmin ? "Super Admin" : "Employee Mode"}
+            </Text>
+          </View>
         </View>
+
+        {!isSuperAdmin && (
+          <View style={styles.heroClockBlock}>
+            <View style={styles.heroClockRow}>
+              <Text style={styles.heroClockMain}>
+                {currentTime
+                  .toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true })
+                  .replace(/\s?(AM|PM|am|pm)$/i, "")}
+              </Text>
+              <Text style={styles.heroClockMeridiem}>
+                {currentTime.getHours() >= 12 ? "PM" : "AM"}
+              </Text>
+            </View>
+            <Text style={styles.heroDateText}>
+              {currentTime.toLocaleDateString([], {
+                weekday: "long",
+                month: "long",
+                day: "numeric",
+                year: "numeric",
+              })}
+            </Text>
+          </View>
+        )}
       </View>
 
       {/* ── 2. Scrollable Body Content ── */}
       <ScrollView
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          !isSuperAdmin && styles.scrollContentEmployee,
+        ]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -425,22 +492,6 @@ export default function HrmsTabScreen() {
           />
         }
       >
-        {/* Role Access Chip */}
-        <View
-          style={[
-            styles.roleBadge,
-            isSuperAdmin ? styles.roleBadgeAdmin : styles.roleBadgeUser,
-          ]}
-        >
-          <Text
-            style={[
-              styles.roleBadgeText,
-              isSuperAdmin ? styles.roleBadgeTextAdmin : styles.roleBadgeTextUser,
-            ]}
-          >
-            {isSuperAdmin ? "🛡️ Super Admin Access" : "👤 Employee Mode"}
-          </Text>
-        </View>
 
         {/* ══════════════════════════════════════════════════════════ */}
         {/* SUPER ADMIN VIEW (NO IN/OUT BUTTONS)                       */}
@@ -522,32 +573,39 @@ export default function HrmsTabScreen() {
           /* EMPLOYEE VIEW (PUNCH IN/OUT)                              */
           /* ══════════════════════════════════════════════════════════ */
           <>
-            {/* Live Clock Card */}
-            <View style={styles.clockCard}>
-              <View style={styles.clockIconWrap}>
-                <Clock size={28} color="#4B3A34" />
+            {/* Overlapping TODAY Card */}
+            <View style={styles.todayCard}>
+              <View style={styles.todayHeaderRow}>
+                <Text style={styles.todayTitle}>TODAY</Text>
+                <View
+                  style={[
+                    styles.todayStatusPill,
+                    isCheckedIn
+                      ? styles.todayStatusPillPresent
+                      : currentRecord?.check_out
+                      ? styles.todayStatusPillDone
+                      : styles.todayStatusPillNotIn,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.todayStatusText,
+                      isCheckedIn
+                        ? styles.todayStatusTextPresent
+                        : currentRecord?.check_out
+                        ? styles.todayStatusTextDone
+                        : styles.todayStatusTextNotIn,
+                    ]}
+                  >
+                    {isCheckedIn ? "PRESENT" : currentRecord?.check_out ? "COMPLETED" : "NOT IN"}
+                  </Text>
+                </View>
               </View>
-              <Text style={styles.liveClockText}>
-                {currentTime.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-              </Text>
-              <Text style={styles.liveDateText}>
-                {currentTime.toLocaleDateString([], {
-                  weekday: "long",
-                  day: "numeric",
-                  month: "long",
-                  year: "numeric",
-                })}
-              </Text>
-            </View>
 
-            {/* Today's Punch Action Card */}
-            <View style={styles.punchCard}>
-              <Text style={styles.punchCardTitle}>TODAY'S ATTENDANCE</Text>
-
-              <View style={styles.punchStatusRow}>
-                <View style={styles.punchStatusBox}>
-                  <Text style={styles.punchStatusLabel}>IN TIME</Text>
-                  <Text style={styles.punchStatusValue}>
+              <View style={styles.todayTimesRow}>
+                <View style={styles.todayTimeCol}>
+                  <Text style={styles.todayTimeLabel}>In time</Text>
+                  <Text style={styles.todayTimeValue}>
                     {currentRecord?.check_in_local
                       ? currentRecord.check_in_local
                       : currentRecord?.check_in
@@ -558,9 +616,11 @@ export default function HrmsTabScreen() {
                   </Text>
                 </View>
 
-                <View style={styles.punchStatusBox}>
-                  <Text style={styles.punchStatusLabel}>OUT TIME</Text>
-                  <Text style={styles.punchStatusValue}>
+                <View style={styles.todayTimeDivider} />
+
+                <View style={[styles.todayTimeCol, { alignItems: "flex-end" }]}>
+                  <Text style={styles.todayTimeLabel}>Out time</Text>
+                  <Text style={styles.todayTimeValue}>
                     {currentRecord?.check_out_local
                       ? currentRecord.check_out_local
                       : currentRecord?.check_out
@@ -568,18 +628,6 @@ export default function HrmsTabScreen() {
                       : currentRecord?.check_out_time
                       ? new Date(currentRecord.check_out_time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
                       : "00:00"}
-                  </Text>
-                </View>
-
-                <View style={styles.punchStatusBox}>
-                  <Text style={styles.punchStatusLabel}>STATUS</Text>
-                  <Text
-                    style={[
-                      styles.punchStatusValue,
-                      { color: isCheckedIn ? "#059669" : "#DC2626", fontWeight: "800" },
-                    ]}
-                  >
-                    {isCheckedIn ? "PRESENT" : currentRecord?.check_out ? "COMPLETED" : "NOT IN"}
                   </Text>
                 </View>
               </View>
@@ -590,7 +638,7 @@ export default function HrmsTabScreen() {
                   style={[
                     styles.punchBtn,
                     styles.punchInBtn,
-                    (isCheckedIn || punching !== false) && styles.punchBtnDisabled,
+                    (isCheckedIn || punching !== false) && styles.punchBtnMuted,
                   ]}
                   onPress={() => handlePunch("IN")}
                   disabled={isCheckedIn || punching !== false}
@@ -600,8 +648,15 @@ export default function HrmsTabScreen() {
                     <ActivityIndicator color="#FFFFFF" size="small" />
                   ) : (
                     <>
-                      <LogIn size={18} color="#FFFFFF" />
-                      <Text style={styles.punchBtnText}>Check In</Text>
+                      <LogIn size={18} color={(isCheckedIn || punching !== false) ? "#64748B" : "#FFFFFF"} />
+                      <Text
+                        style={[
+                          styles.punchBtnText,
+                          (isCheckedIn || punching !== false) && styles.punchBtnTextMuted,
+                        ]}
+                      >
+                        Check In
+                      </Text>
                     </>
                   )}
                 </TouchableOpacity>
@@ -609,8 +664,9 @@ export default function HrmsTabScreen() {
                 <TouchableOpacity
                   style={[
                     styles.punchBtn,
-                    styles.punchOutBtn,
-                    (!isCheckedIn || isCheckedOut || punching !== false) && styles.punchBtnDisabled,
+                    !isCheckedIn || isCheckedOut || punching !== false
+                      ? styles.punchBtnMuted
+                      : styles.punchOutBtn,
                   ]}
                   onPress={() => handlePunch("OUT")}
                   disabled={!isCheckedIn || isCheckedOut || punching !== false}
@@ -620,11 +676,45 @@ export default function HrmsTabScreen() {
                     <ActivityIndicator color="#FFFFFF" size="small" />
                   ) : (
                     <>
-                      <LogOut size={18} color="#FFFFFF" />
-                      <Text style={styles.punchBtnText}>Check Out</Text>
+                      <LogOut
+                        size={18}
+                        color={!isCheckedIn || isCheckedOut || punching !== false ? "#5C4B44" : "#FFFFFF"}
+                      />
+                      <Text
+                        style={[
+                          styles.punchBtnText,
+                          (!isCheckedIn || isCheckedOut || punching !== false) && styles.punchBtnTextMuted,
+                        ]}
+                      >
+                        Check Out
+                      </Text>
                     </>
                   )}
                 </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* THIS WEEK Card */}
+            <View style={styles.weekCard}>
+              <Text style={styles.weekTitle}>THIS WEEK</Text>
+              <View style={styles.weekDaysRow}>
+                {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day, idx) => {
+                  const todayIdx = (currentTime.getDay() + 6) % 7; // Mon=0 ... Sun=6
+                  const isToday = idx === todayIdx;
+                  return (
+                    <View key={day} style={styles.weekDayCol}>
+                      <Text style={[styles.weekDayLabel, isToday && styles.weekDayLabelActive]}>
+                        {day}
+                      </Text>
+                      <View
+                        style={[
+                          styles.weekDayCircle,
+                          isToday ? styles.weekDayCircleActive : styles.weekDayCircleDashed,
+                        ]}
+                      />
+                    </View>
+                  );
+                })}
               </View>
             </View>
 
@@ -662,102 +752,422 @@ export default function HrmsTabScreen() {
         )}
       </ScrollView>
 
-      {/* ── 3. Ultra-Smooth Native BottomSheet Modal ── */}
-      <BottomSheetModal
-        ref={bottomSheetModalRef}
-        index={0}
-        snapPoints={snapPoints}
-        backdropComponent={(backdropProps) => (
-          <BottomSheetBackdrop
-            {...backdropProps}
-            appearsOnIndex={0}
-            disappearsOnIndex={-1}
-            pressBehavior="close"
-            opacity={0.45}
-          />
-        )}
-        handleIndicatorStyle={styles.sheetHandleIndicator}
-        backgroundStyle={styles.sheetBackground}
+      {/* ── 3. Left-Side Navigation Drawer (Full-height above tab bar) ── */}
+      <Modal
+        visible={menuVisible}
+        transparent
+        animationType="none"
+        statusBarTranslucent
+        onRequestClose={closeMenu}
       >
-        <View style={styles.sheetHeaderContainer}>
-          <View style={styles.sheetHeaderLeft}>
-            <View style={styles.sheetBadgePill}>
-              <Sparkles size={13} color="#F4A261" />
-              <Text style={styles.sheetBadgeText}>HRMS SUITE</Text>
-            </View>
-            <Text style={styles.sheetMainTitle}>Navigation Menu</Text>
-            <Text style={styles.sheetMainSubtitle}>
-              Select a module to manage records & workflows
-            </Text>
-          </View>
-          <TouchableOpacity
-            style={styles.sheetCloseCircle}
-            onPress={closeMenu}
-            activeOpacity={0.7}
+        <View style={styles.drawerOverlay}>
+          <Reanimated.View
+            style={[
+              styles.drawerBackdrop,
+              backdropAnimatedStyle,
+            ]}
           >
-            <X size={18} color="#64748B" />
-          </TouchableOpacity>
-        </View>
-
-        <BottomSheetScrollView
-          contentContainerStyle={styles.sheetScrollContent}
-          showsVerticalScrollIndicator={false}
-        >
-          {visibleMenuItems.map((item) => {
-            const Icon = item.icon;
-            const itemTitle =
-              item.key === "employees-attendance"
-                ? isSuperAdmin
-                  ? "Employees Attendance"
-                  : "My Attendance"
-                : item.key === "complaints"
-                ? isSuperAdmin
-                  ? "Employee Complaints"
-                  : "Raise Complaint / Grievance"
-                : item.title;
-            const itemSubtitle =
-              item.key === "employees-attendance"
-                ? isSuperAdmin
-                  ? "Realtime staff presence, check-in & check-out times"
-                  : "View your attendance records by date & month"
-                : item.key === "complaints"
-                ? isSuperAdmin
-                  ? "Track, inspect & resolve workplace grievances"
-                  : "Report issues, workplace grievances & requests"
-                : item.subtitle;
-
-            return (
+            <Pressable style={StyleSheet.absoluteFill} onPress={closeMenu} />
+          </Reanimated.View>
+          <Reanimated.View
+            style={[
+              styles.drawerPanel,
+              { width: drawerWidth },
+              drawerAnimatedStyle,
+            ]}
+          >
+          {/* Dark Brown Top Header */}
+          <View style={[styles.drawerHeader, { paddingTop: insets.top + 16 }]}>
+            <View style={styles.drawerProfileRow}>
+              <View style={styles.drawerAvatar}>
+                <Text style={styles.drawerAvatarText}>
+                  {(user?.user_name || "U").trim().charAt(0).toUpperCase()}
+                </Text>
+              </View>
+              <View style={styles.drawerProfileInfo}>
+                <Text style={styles.drawerUserName} numberOfLines={1}>
+                  {user?.user_name || "Staff Member"}
+                </Text>
+                <Text style={styles.drawerUserRole} numberOfLines={1}>
+                  {isSuperAdmin ? "Super Admin" : "Employee Portal"}
+                </Text>
+              </View>
               <TouchableOpacity
-                key={item.key}
-                style={styles.menuItemCard}
-                onPress={() => navigateToSection(item.key)}
+                style={styles.drawerCloseBtn}
+                onPress={closeMenu}
+                activeOpacity={0.7}
+              >
+                <X size={18} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            {!isSuperAdmin && (
+              <View style={styles.drawerMiniStatsRow}>
+                <View style={styles.drawerMiniStatCard}>
+                  <Text
+                    style={[
+                      styles.drawerMiniStatValue,
+                      { color: isCheckedIn ? "#4ADE80" : "#FCA5A5", fontSize: 15 },
+                    ]}
+                  >
+                    {isCheckedIn ? "Present" : currentRecord?.check_out ? "Completed" : "Not in"}
+                  </Text>
+                  <Text style={styles.drawerMiniStatLabel}>Today</Text>
+                </View>
+              </View>
+            )}
+          </View>
+
+          {/* Warm Off-White Body */}
+          <View style={styles.drawerBody}>
+            <ScrollView
+              contentContainerStyle={styles.drawerScrollContent}
+              showsVerticalScrollIndicator={false}
+            >
+              {visibleMenuItems.map((item, idx) => {
+                const Icon = item.icon;
+                const isFeatured = idx === 0;
+                const itemTitle =
+                  item.key === "employees-attendance"
+                    ? isSuperAdmin
+                      ? "Employees Attendance"
+                      : "My Attendance"
+                    : item.key === "complaints"
+                    ? isSuperAdmin
+                      ? "Employee Complaints"
+                      : "Raise Complaint"
+                    : item.title;
+                const itemSubtitle =
+                  item.key === "employees-attendance"
+                    ? isSuperAdmin
+                      ? "Realtime staff presence"
+                      : "Records by date & month"
+                    : item.key === "apply-leave"
+                    ? "Submit for approval"
+                    : item.key === "my-leaves"
+                    ? "Balances & status"
+                    : item.key === "complaints"
+                    ? isSuperAdmin
+                      ? "Track & resolve grievances"
+                      : "Grievances & requests"
+                    : item.subtitle;
+
+                return (
+                  <TouchableOpacity
+                    key={item.key}
+                    style={isFeatured ? styles.drawerCardFeatured : styles.drawerCardLight}
+                    onPress={() => navigateToSection(item.key)}
+                    activeOpacity={0.75}
+                  >
+                    <View
+                      style={[
+                        styles.drawerMenuIconBox,
+                        isFeatured
+                          ? { backgroundColor: "#FDE078" }
+                          : { backgroundColor: "#F3EFEA" },
+                      ]}
+                    >
+                      <Icon
+                        size={20}
+                        color={isFeatured ? "#3D2E28" : "#4B3A34"}
+                        strokeWidth={2}
+                      />
+                    </View>
+
+                    <View style={styles.menuItemContent}>
+                      <Text
+                        style={isFeatured ? styles.drawerTitleFeatured : styles.drawerTitleLight}
+                      >
+                        {itemTitle}
+                      </Text>
+                      <Text
+                        style={isFeatured ? styles.drawerSubFeatured : styles.drawerSubLight}
+                        numberOfLines={1}
+                      >
+                        {itemSubtitle}
+                      </Text>
+                    </View>
+
+                    <ChevronRight
+                      size={17}
+                      color={isFeatured ? "rgba(255,255,255,0.8)" : "#64748B"}
+                      strokeWidth={2}
+                    />
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            <View style={[styles.drawerFooter, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+              <TouchableOpacity
+                style={styles.drawerLogoutBtn}
+                onPress={() => {
+                  closeMenu();
+                  setTimeout(async () => {
+                    await logout();
+                    cacheAuthToken(null);
+                    router.replace("/auth/login" as any);
+                  }, 180);
+                }}
                 activeOpacity={0.75}
               >
-                <View style={[styles.menuItemIconBox, { backgroundColor: item.iconBg }]}>
-                  <Icon size={22} color={item.iconColor} strokeWidth={2} />
-                </View>
-
-                <View style={styles.menuItemContent}>
-                  <Text style={styles.menuItemTitle}>{itemTitle}</Text>
-                  <Text style={styles.menuItemSubtitle} numberOfLines={2}>
-                    {itemSubtitle}
-                  </Text>
-                </View>
-
-                <View style={styles.chevronWrap}>
-                  <ChevronRight size={18} color="#94A3B8" strokeWidth={2} />
-                </View>
+                <LogOut size={16} color="#B91C1C" />
+                <Text style={styles.drawerLogoutText}>Log out</Text>
               </TouchableOpacity>
-            );
-          })}
-        </BottomSheetScrollView>
-      </BottomSheetModal>
+            </View>
+          </View>
+        </Reanimated.View>
+        </View>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#F8FAFC" },
+  root: { flex: 1, backgroundColor: "#F6F3EE" },
+  drawerOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    flexDirection: "row",
+  },
+  drawerBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: "rgba(15, 23, 42, 0.45)",
+  },
+  drawerPanel: {
+    height: "100%",
+    backgroundColor: "#362822",
+    borderTopRightRadius: 0,
+    borderBottomRightRadius: 0,
+    overflow: "hidden",
+    shadowColor: "#000",
+    shadowOffset: { width: 6, height: 0 },
+    shadowOpacity: 0.35,
+    shadowRadius: 20,
+    elevation: 20,
+  },
+  drawerHeader: {
+    backgroundColor: "#362822",
+    paddingHorizontal: 18,
+    paddingBottom: 18,
+    gap: 16,
+  },
+  drawerMiniStatsRow: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  drawerMiniStatCard: {
+    flex: 1,
+    backgroundColor: "rgba(255, 255, 255, 0.08)",
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    gap: 2,
+  },
+  drawerMiniStatValue: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: "#FFFFFF",
+  },
+  drawerMiniStatLabel: {
+    fontSize: 11,
+    color: "rgba(255, 255, 255, 0.65)",
+  },
+  drawerBody: {
+    flex: 1,
+    backgroundColor: "#FAF7F2",
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingTop: 18,
+  },
+  drawerCardFeatured: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#4B3A34",
+    borderRadius: 16,
+    padding: 14,
+    gap: 12,
+  },
+  drawerCardLight: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
+    borderRadius: 16,
+    padding: 14,
+    gap: 12,
+    borderWidth: 1,
+    borderColor: "#EFECE6",
+  },
+  drawerTitleFeatured: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#FFFFFF",
+    marginBottom: 2,
+  },
+  drawerSubFeatured: {
+    fontSize: 12,
+    color: "rgba(255, 255, 255, 0.72)",
+  },
+  drawerTitleLight: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#1E293B",
+    marginBottom: 2,
+  },
+  drawerSubLight: {
+    fontSize: 12,
+    color: "#64748B",
+  },
+  drawerLeaveBadge: {
+    backgroundColor: "#FDE078",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  drawerLeaveBadgeText: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#3D2E28",
+  },
+  drawerFooter: {
+    paddingHorizontal: 16,
+    paddingTop: 10,
+  },
+  drawerLogoutBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    borderRadius: 999,
+    paddingVertical: 12,
+  },
+  drawerLogoutText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#B91C1C",
+  },
+  drawerHeaderTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 16,
+  },
+  drawerBadgePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "rgba(255, 255, 255, 0.14)",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  drawerBadgeText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#FDE68A",
+    letterSpacing: 0.8,
+  },
+  drawerCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "rgba(255, 255, 255, 0.14)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  drawerProfileRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  drawerAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "#F4A261",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  drawerAvatarText: {
+    fontSize: 18,
+    fontWeight: "800",
+    color: "#2D211D",
+  },
+  drawerProfileInfo: {
+    flex: 1,
+  },
+  drawerUserName: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#FFFFFF",
+    marginBottom: 2,
+  },
+  drawerUserRole: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: "rgba(255, 255, 255, 0.72)",
+  },
+  drawerSectionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 20,
+    paddingTop: 6,
+    paddingBottom: 12,
+  },
+  drawerSectionLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#C8A88A",
+    letterSpacing: 0.9,
+  },
+  drawerSectionLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: "rgba(255, 255, 255, 0.12)",
+  },
+  drawerScrollContent: {
+    paddingHorizontal: 16,
+    gap: 12,
+  },
+  drawerMenuCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(255, 255, 255, 0.06)",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.1)",
+    borderRadius: 16,
+    padding: 14,
+    gap: 14,
+  },
+  drawerMenuIconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  drawerMenuTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#FFFFFF",
+    marginBottom: 3,
+  },
+  drawerMenuSubtitle: {
+    fontSize: 12,
+    color: "rgba(255, 255, 255, 0.68)",
+    lineHeight: 16,
+  },
+  drawerChevronWrap: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: "rgba(255, 255, 255, 0.08)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
 
   // ── Hero Banner ──
   heroBanner: {
@@ -828,17 +1238,18 @@ const styles = StyleSheet.create({
   // Clock Card
   clockCard: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 16,
-    padding: 20,
+    borderRadius: 20,
+    paddingVertical: 22,
+    paddingHorizontal: 20,
     alignItems: "center",
     borderWidth: 1,
     borderColor: "#E2E8F0",
-    shadowColor: "#64748B",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 4,
-    elevation: 2,
-    gap: 4,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 12,
+    elevation: 3,
+    gap: 6,
   },
   clockIconWrap: {
     width: 54,
@@ -940,31 +1351,239 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
 
+  heroBannerEmployee: {
+    paddingBottom: 68,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
+  },
+  heroLeftGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  headerTitleBlock: {
+    gap: 1,
+  },
+  heroRolePill: {
+    backgroundColor: "#FDE078",
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  heroRolePillAdmin: {
+    backgroundColor: "rgba(255, 255, 255, 0.16)",
+  },
+  heroRolePillText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#3D2E28",
+  },
+  heroRolePillTextAdmin: {
+    color: "#FFFFFF",
+  },
+  heroClockBlock: {
+    paddingHorizontal: 20,
+    paddingTop: 18,
+  },
+  heroClockRow: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 8,
+  },
+  heroClockMain: {
+    fontSize: 40,
+    fontWeight: "800",
+    color: "#FFFFFF",
+    letterSpacing: -0.5,
+    fontVariant: ["tabular-nums"],
+  },
+  heroClockMeridiem: {
+    fontSize: 18,
+    fontWeight: "600",
+    color: "rgba(255, 255, 255, 0.85)",
+  },
+  heroDateText: {
+    fontSize: 13,
+    fontWeight: "500",
+    color: "rgba(255, 255, 255, 0.78)",
+    marginTop: 4,
+  },
+  scrollContentEmployee: {
+    paddingTop: 0,
+    overflow: "visible",
+  },
+  todayCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 22,
+    padding: 20,
+    marginTop: -44,
+    borderWidth: 1,
+    borderColor: "rgba(226, 232, 240, 0.8)",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.08,
+    shadowRadius: 18,
+    elevation: 6,
+    gap: 18,
+  },
+  todayHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  todayTitle: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#64748B",
+    letterSpacing: 1,
+  },
+  todayStatusPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  todayStatusPillNotIn: {
+    backgroundColor: "#FEE2E2",
+  },
+  todayStatusPillPresent: {
+    backgroundColor: "#DCFCE7",
+  },
+  todayStatusPillDone: {
+    backgroundColor: "#E0E7FF",
+  },
+  todayStatusText: {
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 0.5,
+  },
+  todayStatusTextNotIn: {
+    color: "#B91C1C",
+  },
+  todayStatusTextPresent: {
+    color: "#15803D",
+  },
+  todayStatusTextDone: {
+    color: "#3730A3",
+  },
+  todayTimesRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  todayTimeCol: {
+    gap: 4,
+  },
+  todayTimeLabel: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: "#64748B",
+  },
+  todayTimeValue: {
+    fontSize: 22,
+    fontWeight: "800",
+    color: "#1E293B",
+    fontVariant: ["tabular-nums"],
+  },
+  todayTimeDivider: {
+    flex: 1,
+    height: 1,
+    backgroundColor: "#E2E8F0",
+    marginHorizontal: 20,
+    marginTop: 14,
+  },
+  punchBtnMuted: {
+    backgroundColor: "#F1ECE6",
+    shadowOpacity: 0,
+    elevation: 0,
+  },
+  punchBtnTextMuted: {
+    color: "#5C4B44",
+  },
+  weekCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: "rgba(226, 232, 240, 0.8)",
+    gap: 14,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  weekTitle: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#64748B",
+    letterSpacing: 1,
+  },
+  weekDaysRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  weekDayCol: {
+    alignItems: "center",
+    gap: 8,
+  },
+  weekDayLabel: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: "#64748B",
+  },
+  weekDayLabelActive: {
+    color: "#3D2E28",
+    fontWeight: "700",
+  },
+  weekDayCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+  },
+  weekDayCircleActive: {
+    backgroundColor: "#FDE078",
+    borderWidth: 2,
+    borderColor: "#3D2E28",
+  },
+  weekDayCircleDashed: {
+    borderWidth: 1.5,
+    borderColor: "#CBD5E1",
+    borderStyle: "dashed",
+  },
   // Employee Punch Card
   punchCard: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 16,
-    padding: 16,
+    borderRadius: 20,
+    padding: 18,
     borderWidth: 1,
     borderColor: "#E2E8F0",
-    gap: 14,
+    gap: 16,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 12,
+    elevation: 3,
   },
   punchCardTitle: {
     fontSize: 11,
     fontWeight: "800",
-    color: "#94A3B8",
-    letterSpacing: 0.8,
+    color: "#64748B",
+    letterSpacing: 0.9,
   },
   punchStatusRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     backgroundColor: "#F8FAFC",
-    borderRadius: 12,
-    padding: 12,
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 10,
+    borderWidth: 1,
+    borderColor: "#F1F5F9",
   },
-  punchStatusBox: { alignItems: "center", flex: 1, gap: 3 },
-  punchStatusLabel: { fontSize: 9, fontWeight: "800", color: "#94A3B8" },
-  punchStatusValue: { fontSize: 14, fontWeight: "700", color: "#1E293B" },
+  punchStatusBox: { alignItems: "center", flex: 1, gap: 4 },
+  punchStatusLabel: { fontSize: 10, fontWeight: "700", color: "#94A3B8", letterSpacing: 0.5 },
+  punchStatusValue: { fontSize: 14, fontWeight: "800", color: "#0F172A" },
   punchActionRow: { flexDirection: "row", gap: 12 },
   punchBtn: {
     flex: 1,
@@ -972,8 +1591,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    paddingVertical: 13,
-    borderRadius: 12,
+    paddingVertical: 14,
+    borderRadius: 14,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 2,
   },
   punchInBtn: { backgroundColor: "#059669" },
   punchOutBtn: { backgroundColor: "#DC2626" },

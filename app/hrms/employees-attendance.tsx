@@ -174,6 +174,77 @@ export default function EmployeesAttendanceNativeScreen() {
     return false;
   };
 
+  const FULL_MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ];
+
+  const getFullMonthDisplay = (key: string) => {
+    const [y, m] = key.split("-").map(Number);
+    return `${FULL_MONTH_NAMES[m - 1]} ${y}`;
+  };
+
+  const shiftMonth = (delta: number) => {
+    const [y, m] = selectedMonth.split("-").map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    if (d.getFullYear() > currentRealYear || (d.getFullYear() === currentRealYear && d.getMonth() > currentRealMonthIdx)) {
+      return;
+    }
+    const mStr = String(d.getMonth() + 1).padStart(2, "0");
+    setSelectedMonth(`${d.getFullYear()}-${mStr}`);
+  };
+
+  const getSessionMinutes = (item: any): number => {
+    if (item.work_minutes != null && !isNaN(item.work_minutes)) return Math.max(0, Math.round(item.work_minutes));
+    if (item.work_seconds != null && !isNaN(item.work_seconds)) return Math.max(0, Math.floor(item.work_seconds / 60));
+    if (item.total_hours != null && !isNaN(Number(item.total_hours))) return Math.max(0, Math.round(Number(item.total_hours) * 60));
+    const checkInVal = item.check_in || item.check_in_time || item.punch_in;
+    const checkOutVal = item.check_out || item.check_out_time || item.punch_out;
+    if (checkInVal && checkOutVal) {
+      const diff = Math.floor((new Date(checkOutVal).getTime() - new Date(checkInVal).getTime()) / 60000);
+      return Math.max(0, diff);
+    }
+    return 0;
+  };
+
+  const formatMins = (mins: number) => `${Math.floor(mins / 60)}h ${mins % 60}m`;
+
+  const groupedAttendance = React.useMemo(() => {
+    if (isSuperAdmin) return [];
+    const map = new Map<string, { dateLabel: string; items: any[]; totalMins: number; hasInProgress: boolean }>();
+    for (const item of attendance) {
+      const checkInVal = item.check_in || item.check_in_time || item.punch_in;
+      const dateSource = item.date || checkInVal;
+      const dateLabel = dateSource
+        ? new Date(dateSource).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })
+        : "Unknown Date";
+      const key = dateSource ? new Date(dateSource).toDateString() : dateLabel;
+      const mins = getSessionMinutes(item);
+      const rawStatus = (item.status || (checkInVal ? "PRESENT" : "ABSENT")).toUpperCase();
+      const checkOutVal = item.check_out || item.check_out_time || item.punch_out;
+      const inProgress = !checkOutVal && (rawStatus === "WORKING" || rawStatus === "PRESENT" || rawStatus === "CHECKED_IN");
+
+      const existing = map.get(key);
+      if (existing) {
+        existing.items.push(item);
+        existing.totalMins += mins;
+        if (inProgress) existing.hasInProgress = true;
+      } else {
+        map.set(key, { dateLabel, items: [item], totalMins: mins, hasInProgress: inProgress });
+      }
+    }
+    return Array.from(map.values());
+  }, [attendance, isSuperAdmin]);
+
+  const summaryStats = React.useMemo(() => {
+    const totalMins = groupedAttendance.reduce((acc, g) => acc + g.totalMins, 0);
+    return {
+      totalHours: formatMins(totalMins),
+      days: groupedAttendance.length,
+      sessions: attendance.length,
+    };
+  }, [groupedAttendance, attendance.length]);
+
   const handleSelectMonth = (mIndex: number) => {
     if (isFutureMonth(mIndex)) return;
     const mStr = String(mIndex + 1).padStart(2, "0");
@@ -183,36 +254,167 @@ export default function EmployeesAttendanceNativeScreen() {
   };
 
   return (
-    <View style={[styles.root, { paddingTop: safeTop }]}>
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()} activeOpacity={0.7}>
-          <ArrowLeft size={20} color="#FFFFFF" strokeWidth={2.2} />
-        </TouchableOpacity>
-        <View style={styles.headerTitleWrap}>
-          <Text style={styles.headerTitle}>
-            {isSuperAdmin ? "Employees Attendance" : "My Attendance"}
-          </Text>
-          <Text style={styles.headerSub}>
-            {isSuperAdmin ? "Realtime Status & Check-ins" : "Monthly Attendance History"}
-          </Text>
+    <View style={[styles.root, !isSuperAdmin && styles.rootWarm]}>
+      <View style={[styles.header, !isSuperAdmin && styles.headerEmployee, { paddingTop: safeTop + 12 }]}>
+        <View style={styles.headerTopRow}>
+          <TouchableOpacity style={styles.backBtn} onPress={() => router.back()} activeOpacity={0.7}>
+            <ArrowLeft size={20} color="#FFFFFF" strokeWidth={2.2} />
+          </TouchableOpacity>
+          <View style={styles.headerTitleWrap}>
+            <Text style={styles.headerTitle}>
+              {isSuperAdmin ? "Employees Attendance" : "My Attendance"}
+            </Text>
+            <Text style={styles.headerSub}>
+              {isSuperAdmin ? "Realtime Status & Check-ins" : "Monthly attendance history"}
+            </Text>
+          </View>
+
+          {isSuperAdmin && (
+            <TouchableOpacity
+              style={styles.monthPickerBtn}
+              onPress={() => setCalendarModalVisible(true)}
+              activeOpacity={0.85}
+            >
+              <Calendar size={14} color="#000000" strokeWidth={2.2} />
+              <Text style={styles.monthPickerBtnText}>{getMonthDisplay(selectedMonth)}</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
-        {/* Top-Right Month Picker Button */}
-        <TouchableOpacity
-          style={styles.monthPickerBtn}
-          onPress={() => setCalendarModalVisible(true)}
-          activeOpacity={0.85}
-        >
-          <Calendar size={14} color="#000000" strokeWidth={2.2} />
-          <Text style={styles.monthPickerBtnText}>{getMonthDisplay(selectedMonth)}</Text>
-        </TouchableOpacity>
+        {!isSuperAdmin && (
+          <View style={styles.monthSwitcherPill}>
+            <TouchableOpacity onPress={() => shiftMonth(-1)} style={styles.monthArrowBtn} activeOpacity={0.7}>
+              <ChevronLeft size={18} color="#FFFFFF" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setCalendarModalVisible(true)}
+              style={styles.monthCenterBtn}
+              activeOpacity={0.75}
+            >
+              <Calendar size={15} color="#FDE078" strokeWidth={2} />
+              <Text style={styles.monthCenterText}>{getFullMonthDisplay(selectedMonth)}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => shiftMonth(1)} style={styles.monthArrowBtn} activeOpacity={0.7}>
+              <ChevronRight size={18} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+        )}
       </View>
+
+      {!isSuperAdmin && !loading && (
+        <View style={styles.summaryCard}>
+          <View style={styles.summaryCol}>
+            <Text style={styles.summaryValue}>{summaryStats.totalHours}</Text>
+            <Text style={styles.summaryLabel}>Total hours</Text>
+          </View>
+          <View style={styles.summaryDivider} />
+          <View style={styles.summaryCol}>
+            <Text style={styles.summaryValue}>{summaryStats.days}</Text>
+            <Text style={styles.summaryLabel}>Days</Text>
+          </View>
+          <View style={styles.summaryDivider} />
+          <View style={styles.summaryCol}>
+            <Text style={styles.summaryValue}>{summaryStats.sessions}</Text>
+            <Text style={styles.summaryLabel}>Sessions</Text>
+          </View>
+        </View>
+      )}
 
       {loading ? (
         <View style={styles.centerContainer}>
           <ActivityIndicator size="large" color="#4B3A34" />
           <Text style={styles.loadingText}>Loading attendance data...</Text>
         </View>
+      ) : !isSuperAdmin ? (
+        <FlatList
+          data={groupedAttendance}
+          keyExtractor={(group) => group.dateLabel}
+          contentContainerStyle={styles.empListContent}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                setRefreshing(true);
+                fetchAttendance(selectedMonth, true);
+              }}
+              colors={["#4B3A34"]}
+              tintColor="#4B3A34"
+            />
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyContainer}>
+              <CalendarCheck size={44} color="#CBD5E1" />
+              <Text style={styles.emptyTitle}>No Attendance Records</Text>
+              <Text style={styles.emptySub}>No punches recorded for this month.</Text>
+            </View>
+          }
+          renderItem={({ item: group }) => (
+            <View style={styles.dayGroup}>
+              <View style={styles.dayGroupHeader}>
+                <Text style={styles.dayGroupDate}>{group.dateLabel}</Text>
+                {group.hasInProgress ? (
+                  <View style={styles.inProgressPill}>
+                    <Text style={styles.inProgressText}>IN PROGRESS</Text>
+                  </View>
+                ) : (
+                  <Text style={styles.dayGroupMeta}>
+                    {group.items.length > 1
+                      ? `${group.items.length} sessions · ${formatMins(group.totalMins)}`
+                      : formatMins(group.totalMins)}
+                  </Text>
+                )}
+              </View>
+
+              <View style={styles.dayGroupCard}>
+                {group.items.map((session, idx) => {
+                  const checkInVal = session.check_in || session.check_in_time || session.punch_in;
+                  const checkOutVal = session.check_out || session.check_out_time || session.punch_out;
+                  const mins = getSessionMinutes(session);
+                  const inTime = checkInVal
+                    ? new Date(checkInVal).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: true })
+                    : "—";
+                  const outTime = checkOutVal
+                    ? new Date(checkOutVal).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: true })
+                    : "Now";
+                  const isOngoing = !checkOutVal && !!checkInVal;
+                  const progressPct = Math.min(100, Math.max(4, Math.round((mins / 480) * 100)));
+
+                  return (
+                    <View
+                      key={String(session.id ?? idx)}
+                      style={[styles.sessionRow, idx > 0 && styles.sessionRowBorder]}
+                    >
+                      <View style={[styles.sessionIcon, isOngoing ? styles.sessionIconOngoing : styles.sessionIconDone]}>
+                        {isOngoing ? (
+                          <Clock size={16} color="#92400E" strokeWidth={2.2} />
+                        ) : (
+                          <Check size={16} color="#047857" strokeWidth={2.4} />
+                        )}
+                      </View>
+
+                      <View style={styles.sessionMiddle}>
+                        <Text style={styles.sessionTimeText}>
+                          {inTime}  →  {outTime}
+                        </Text>
+                        <View style={styles.progressTrack}>
+                          <View
+                            style={[
+                              styles.progressFill,
+                              { width: `${isOngoing ? 0 : progressPct}%` },
+                            ]}
+                          />
+                        </View>
+                      </View>
+
+                      <Text style={styles.sessionDuration}>{formatMins(mins)}</Text>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+        />
       ) : (
         <FlatList
           data={attendance}
@@ -500,6 +702,179 @@ export default function EmployeesAttendanceNativeScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: "#F8FAFC" },
+  rootWarm: { backgroundColor: "#F6F3EE" },
+  headerEmployee: {
+    flexDirection: "column",
+    alignItems: "stretch",
+    paddingBottom: 52,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
+    gap: 14,
+  },
+  headerTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  monthSwitcherPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "rgba(255, 255, 255, 0.12)",
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  monthArrowBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  monthCenterBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  monthCenterText: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  summaryCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
+    marginHorizontal: 16,
+    marginTop: -32,
+    borderRadius: 20,
+    paddingVertical: 16,
+    paddingHorizontal: 12,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.08,
+    shadowRadius: 14,
+    elevation: 5,
+  },
+  summaryCol: {
+    flex: 1,
+    alignItems: "center",
+    gap: 3,
+  },
+  summaryValue: {
+    fontSize: 20,
+    fontWeight: "800",
+    color: "#1E293B",
+  },
+  summaryLabel: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: "#64748B",
+  },
+  summaryDivider: {
+    width: 1,
+    height: 30,
+    backgroundColor: "#E2E8F0",
+  },
+  empListContent: {
+    padding: 16,
+    paddingTop: 18,
+    paddingBottom: 40,
+    gap: 16,
+  },
+  dayGroup: {
+    gap: 8,
+  },
+  dayGroupHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 4,
+  },
+  dayGroupDate: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#1E293B",
+  },
+  dayGroupMeta: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#64748B",
+  },
+  inProgressPill: {
+    backgroundColor: "#FEF3C7",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  inProgressText: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#92400E",
+    letterSpacing: 0.5,
+  },
+  dayGroupCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: "#EFECE6",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  sessionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 14,
+    gap: 12,
+  },
+  sessionRowBorder: {
+    borderTopWidth: 1,
+    borderTopColor: "#F1F5F9",
+  },
+  sessionIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sessionIconOngoing: {
+    backgroundColor: "#FEF3C7",
+  },
+  sessionIconDone: {
+    backgroundColor: "#D1FAE5",
+  },
+  sessionMiddle: {
+    flex: 1,
+    gap: 6,
+  },
+  sessionTimeText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#1E293B",
+  },
+  progressTrack: {
+    height: 5,
+    backgroundColor: "#F1ECE6",
+    borderRadius: 999,
+    overflow: "hidden",
+  },
+  progressFill: {
+    height: "100%",
+    backgroundColor: "#4B3A34",
+    borderRadius: 999,
+  },
+  sessionDuration: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#334155",
+  },
   header: {
     backgroundColor: "#4B3A34",
     flexDirection: "row",
