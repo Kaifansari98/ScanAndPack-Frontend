@@ -3,9 +3,18 @@ import * as SecureStore from "expo-secure-store";
 
 const AUTH_TOKEN_KEY = "auth_token";
 
+// Backend API URL
+export const BACKEND_BASE = "http://192.168.1.107:7777";
+// CRM Frontend URL (same host, port 3000)
+export const CRM_BASE_URL = "http://192.168.1.107:3000";
+
 const instance = axios.create({
   // baseURL: "https://api.vloq.com/api",
+<<<<<<< HEAD
   baseURL: "http://192.168.1.101:7777/api", // local backend URL
+=======
+  baseURL: `${BACKEND_BASE}/api`, // local backend URL
+>>>>>>> dcf94935745b76f052b3bbad888e8a080ccea3a8
   timeout: 15_000,
 });
 
